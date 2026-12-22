@@ -160,6 +160,10 @@ The texts of the page are Indonesian in the code. Their English versions are in 
 - [docs/API.md](docs/API.md): the API.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): the protocol between `mt5d` and its Expert Advisor in the terminal.
 
+## Contributing
+
+Bug reports, fixes and translations are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a problem, run the tests and open a pull request.
+
 ## Disclaimer
 
 - **Do your own research (DYOR).** Nothing here is financial advice or a recommendation to trade. Backtests and past results do not predict future results, and trading can lose all of your money.

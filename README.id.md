@@ -160,6 +160,10 @@ Teks halaman web di dalam kode berbahasa Indonesia. Versi Inggrisnya ada di `cra
 - [docs/API.md](docs/API.md): API (bahasa Inggris).
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): protokol antara `mt5d` dan Expert Advisor-nya di terminal (bahasa Inggris).
 
+## Berkontribusi
+
+Laporan bug, perbaikan, dan terjemahan sangat diterima. [CONTRIBUTING.md](CONTRIBUTING.md) (bahasa Inggris) menjelaskan cara melaporkan masalah, menjalankan tes, dan membuat pull request.
+
 ## Penafian
 
 - **Riset sendiri dulu (DYOR).** Isi proyek ini bukan nasihat keuangan atau ajakan trading. Hasil backtest dan hasil masa lalu tidak menjamin hasil berikutnya, dan trading bisa menghabiskan seluruh uangmu.
