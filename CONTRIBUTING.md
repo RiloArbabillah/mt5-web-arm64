@@ -13,7 +13,7 @@ Search the open issues first, then open a new one. For a bug, include:
 
 **Remove account numbers, broker names, passwords, tokens and IP addresses from logs and screenshots.** Use a demo account for them.
 
-**Security problems do not belong in a public issue.** Report them in private: open the **Security** tab of this repository and choose **Report a vulnerability**.
+**Security problems do not belong in a public issue.** Report them in private: open the **Security** tab of this repository and choose **Report a vulnerability**. [SECURITY.md](SECURITY.md) says what to include.
 
 ## Set up
 
