@@ -1,0 +1,33 @@
+MT5 Web for Linux ARM64 (mt5-web-arm64)
+Copyright 2026 RiloArbabillah
+
+Licensed under the Apache License 2.0 with the Commons Clause, see LICENSE.
+
+DISCLAIMER
+
+Do your own research (DYOR). Nothing in this project is financial, investment, legal or
+tax advice, or a recommendation to trade. Backtests and past results do not predict future
+results. Trading can lose all of your money. You alone decide what you trade, which Expert
+Advisors you run and how you set them up.
+
+No liability. The software is provided "as is", without warranty of any kind. To the extent
+the law allows, the author and contributors are not liable for any loss or damage from using
+it or being unable to use it. That includes trading losses, wrong, late, missing or repeated
+orders, wrong prices or test results, downtime, lost data and unauthorized access.
+
+Misuse. You are responsible for how you use the software. That includes following the law
+where you live, the terms of your broker and the license terms of MetaQuotes. The author and
+contributors do not support unlawful use, fraud, or access to accounts of others without
+permission, and are not responsible for it.
+
+Third parties. This project is not affiliated with, endorsed by or supported by MetaQuotes,
+TradingView or any broker. MetaTrader is a trademark of its owner. Expert Advisors that you
+upload come from you or others, and the author does not check them.
+
+This notice explains the terms in LICENSE, sections 7 and 8 above all. It does not change them.
+
+THIRD-PARTY SOFTWARE
+
+This project includes TradingView Lightweight Charts(TM), Copyright (c) 2025 TradingView, Inc.
+https://www.tradingview.com/
+Licensed under the Apache License 2.0, see crates/mt5d/assets/lightweight-charts.LICENSE.txt.

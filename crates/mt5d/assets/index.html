@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Layar trading MT5</title>
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <!-- The token input has no name, so a submit without JS cannot leak it into a URL. -->
+  <form id="login" method="post" hidden>
+    <h1>Layar trading MT5</h1>
+    <label id="token-label" for="token">Token akses</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" required aria-describedby="token-help login-error">
+    <p id="token-help">Tempel nilai <code>MT5D_TOKEN</code> dari server. Browser menyimpannya sampai tab ini ditutup.</p>
+    <p id="login-error" class="error" role="alert"></p>
+    <button id="login-submit">Masuk</button>
+    <p class="lang"><label for="lang-login">Bahasa</label> <select id="lang-login"><option value="id" lang="id">Indonesia</option><option value="en" lang="en">English</option></select></p>
+  </form>
+
+  <!-- `mt5d hub` only: the MT5 accounts of the user and, for the admin, the web users. -->
+  <div id="hub" hidden>
+    <header id="hub-bar">
+      <h1>Layar trading MT5</h1>
+      <p id="hub-user"></p>
+      <nav aria-label="Halaman" hidden>
+        <button id="hub-accounts" type="button" aria-current="page">Akun MT5</button>
+        <button id="hub-users" type="button">Pengguna</button>
+      </nav>
+      <span class="lang"><select id="lang-hub" aria-label="Bahasa"><option value="id" lang="id">ID</option><option value="en" lang="en">EN</option></select></span>
+      <span class="theme"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg><select id="theme-hub" aria-label="Tema" title="Tema"><option value="light">Terang</option><option value="dark">Gelap</option><option value="system">Ikuti sistem</option></select></span>
+      <button id="hub-logout" type="button">Keluar</button>
+    </header>
+    <main>
+      <p id="hub-message" role="status" tabindex="-1"></p>
+
+      <section id="accounts-page" aria-labelledby="accounts-title">
+        <h2 id="accounts-title" tabindex="-1">Akun MT5 kamu</h2>
+        <p id="accounts-error" class="error" role="alert"></p>
+        <ul id="accounts-list"></ul>
+        <p id="accounts-empty" class="empty" hidden>Belum ada akun MT5. Tambahkan akun pertamamu di bawah.</p>
+        <form id="account-add" aria-labelledby="add-title">
+          <h3 id="add-title">Tambah akun</h3>
+          <p id="add-limit" class="note"></p>
+          <label for="add-login">Nomor akun</label>
+          <input id="add-login" inputmode="numeric" autocomplete="off" spellcheck="false" required>
+          <label for="add-password">Password MT5</label>
+          <input id="add-password" type="password" autocomplete="off" required aria-describedby="add-password-help">
+          <p id="add-password-help" class="note">Dipakai sekali untuk masuk, lalu dibuang. Setelah server mulai ulang, kamu memasukkannya lagi.</p>
+          <label for="add-server">Broker</label>
+          <input id="add-server" list="add-server-list" autocomplete="off" spellcheck="false" required aria-describedby="add-server-help">
+          <datalist id="add-server-list"></datalist>
+          <p id="add-server-help" class="note">Tulis nama broker persis seperti di MT5, misalnya Broker-Demo. Kalau tidak ketemu, isi alamat servernya dalam bentuk host:port.</p>
+          <p id="add-error" class="error" role="alert"></p>
+          <button id="add-submit" class="primary">Tambah dan masuk</button>
+        </form>
+      </section>
+
+      <section id="users-page" aria-labelledby="users-title" hidden>
+        <h2 id="users-title" tabindex="-1">Pengguna</h2>
+        <p class="note">Setiap pengguna masuk dengan password web sendiri dan hanya melihat akun MT5 miliknya.</p>
+        <p id="users-error" class="error" role="alert"></p>
+        <ul id="users-list"></ul>
+        <p id="users-empty" class="empty" hidden>Belum ada pengguna. Tambahkan pengguna pertama di bawah.</p>
+        <form id="user-add" aria-labelledby="user-add-title">
+          <h3 id="user-add-title">Tambah pengguna</h3>
+          <label for="user-name">Nama</label>
+          <input id="user-name" autocomplete="off" spellcheck="false" required aria-describedby="user-name-help">
+          <p id="user-name-help" class="note">1 sampai 32 karakter: huruf kecil a–z, angka, _ atau -. Nama admin sudah terpakai.</p>
+          <label for="user-password">Password web</label>
+          <input id="user-password" type="password" autocomplete="new-password" required aria-describedby="user-password-help">
+          <p id="user-password-help" class="note">Minimal 8 karakter, dan berbeda dari password admin dan pengguna lain. Password ini yang menentukan siapa yang masuk.</p>
+          <p id="user-error" class="error" role="alert"></p>
+          <button id="user-submit" class="primary">Tambah pengguna</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div id="app" hidden>
+    <header>
+      <p id="conn" role="status"><span id="conn-mark" aria-hidden="true"></span> <strong id="conn-text"></strong> <span id="conn-detail"></span></p>
+      <span id="badge" hidden></span>
+      <button id="tester-open" type="button" aria-controls="tester" aria-expanded="false"><span class="wide">Strategy </span>Tester<b id="tester-progress"></b></button>
+      <button id="experts-open" type="button" aria-controls="experts" aria-expanded="false">EA live</button>
+      <button id="account-open" type="button" hidden></button>
+      <span class="lang"><select id="lang-app" aria-label="Bahasa"><option value="id" lang="id">ID</option><option value="en" lang="en">EN</option></select></span>
+      <span class="theme"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg><select id="theme-app" aria-label="Tema" title="Tema"><option value="light">Terang</option><option value="dark">Gelap</option><option value="system">Ikuti sistem</option></select></span>
+      <button id="logout" type="button">Keluar</button>
+    </header>
+
+    <!-- In every view while an EA is active, or may be. -->
+    <div id="ea-strip" role="group" aria-label="EA live" hidden>
+      <button id="ea-status" type="button"></button>
+      <button id="ea-stop-all" type="button">Hentikan semua EA</button>
+      <div id="ea-report" hidden>
+        <p id="ea-report-title" role="status"></p>
+        <ul id="ea-report-list"></ul>
+        <p>Posisi dan pending order tetap terbuka. <button class="to-positions" type="button">Lihat posisi terbuka</button></p>
+        <button id="ea-report-close" type="button">Tutup laporan</button>
+      </div>
+    </div>
+
+    <div id="notices" tabindex="-1"></div>
+
+    <dl id="account" aria-label="Ringkasan akun">
+      <div><dt>Equity</dt><dd id="equity"></dd></div>
+      <div><dt>Balance</dt><dd id="balance"></dd></div>
+      <div><dt>Margin</dt><dd id="margin"></dd></div>
+      <div><dt>Free margin</dt><dd id="free"></dd></div>
+    </dl>
+
+    <!-- Before both parts of the panel, so Tab goes from here into them. -->
+    <button id="panel-toggle" type="button" aria-controls="watch ticket" aria-expanded="true" aria-label="Watchlist dan order"><span id="panel-mark" aria-hidden="true"></span><span id="panel-name" aria-hidden="true">Watchlist dan order</span></button>
+
+    <section id="watch" aria-labelledby="watch-title">
+      <div class="head">
+        <h2 id="watch-title">Watchlist</h2>
+        <button id="add" type="button">Tambah simbol</button>
+      </div>
+      <p id="watch-error" class="error" role="alert"></p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th scope="col">Simbol</th><th scope="col" class="n">Bid</th><th scope="col" class="n">Ask</th><th scope="col" class="n" title="Selisih Ask dan Bid dalam poin">Spread</th><th scope="col" class="n" title="Waktu server saat tick terakhir">Tick</th><th scope="col"><span class="sr">Hapus</span></th></tr></thead>
+          <tbody id="watch-rows"></tbody>
+        </table>
+        <p id="watch-empty" class="empty" hidden></p>
+      </div>
+      <p class="note">Spread dalam poin. Tick dalam waktu server.</p>
+    </section>
+
+    <section id="chart-pane" aria-labelledby="chart-symbol">
+      <div class="head">
+        <h2><button id="symbol-open" type="button" popovertarget="symbol-list"><span id="chart-symbol"></span> <span aria-hidden="true">▾</span></button></h2>
+        <p id="quote"><span>Bid <b id="quote-bid"></b></span> <span>Ask <b id="quote-ask"></b></span></p>
+        <p id="chart-spread">Spread <b class="n"></b></p>
+        <div id="tf-bar">
+          <div id="timeframes" role="group" aria-label="Timeframe"></div>
+          <button id="tf-more" type="button" popovertarget="tf-list" aria-label="Semua timeframe">Semua <span aria-hidden="true">▾</span></button>
+        </div>
+        <button id="ind-open" type="button">Indikator</button>
+        <span class="note">waktu server</span>
+      </div>
+      <div id="symbol-list" popover role="group" aria-label="Pilih simbol"></div>
+      <div id="tf-list" popover role="group" aria-label="Semua timeframe">
+        <div id="tf-groups"></div>
+        <p class="note">Tandai bintang untuk menaruh timeframe di baris cepat.</p>
+      </div>
+      <div id="chart-box">
+        <div id="chart"></div>
+        <div id="order-bar" role="group" aria-label="Order market" hidden>
+          <button id="bar-sell" type="button"><span class="side"></span> <b class="n"></b></button>
+          <div id="bar-mid">
+            <div class="stepper">
+              <button id="bar-vol-down" type="button" aria-label="Kurangi volume">−</button>
+              <input id="bar-vol" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-label="Volume" aria-describedby="bar-error">
+              <button id="bar-vol-up" type="button" aria-label="Tambah volume">+</button>
+            </div>
+            <p id="bar-spread"></p>
+          </div>
+          <button id="bar-buy" type="button"><span class="side"></span> <b class="n"></b></button>
+          <div id="bar-levels"><p></p><button id="bar-clear" type="button">Kosongkan</button></div>
+          <p id="bar-error" class="error" role="alert"></p>
+        </div>
+        <p id="chart-message" role="status" hidden></p>
+      </div>
+    </section>
+
+    <section id="ticket" aria-labelledby="ticket-title">
+      <div class="head">
+        <h2 id="ticket-title">Order</h2>
+        <div id="ticket-types" role="group" aria-label="Tipe order"></div>
+      </div>
+      <p id="ticket-off" class="note" role="status" hidden></p>
+      <div id="ticket-form">
+        <div class="field" id="vol-field">
+          <label for="vol">Volume</label>
+          <div class="stepper">
+            <button id="vol-down" type="button" aria-label="Kurangi volume">−</button>
+            <input id="vol" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="vol-error">
+            <button id="vol-up" type="button" aria-label="Tambah volume">+</button>
+          </div>
+          <p id="vol-error" class="error" role="alert"></p>
+        </div>
+        <div class="field" id="price-field">
+          <label for="price">Harga order</label>
+          <input id="price" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="price-error">
+          <p id="price-error" class="error" role="alert"></p>
+        </div>
+        <div class="field" id="sl-field">
+          <label for="sl">SL (opsional)</label>
+          <input id="sl" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="sl-error">
+          <p id="sl-error" class="error" role="alert"></p>
+        </div>
+        <div class="field" id="tp-field">
+          <label for="tp">TP (opsional)</label>
+          <input id="tp" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="tp-error">
+          <p id="tp-error" class="error" role="alert"></p>
+        </div>
+        <div id="sides">
+          <button id="sell" type="button"><span class="side"></span> <b class="n"></b></button>
+          <p id="spread" role="img"><b class="n"></b><span>poin</span></p>
+          <button id="buy" type="button"><span class="side"></span> <b class="n"></b></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="positions" aria-labelledby="positions-title">
+      <div class="head">
+        <h2 id="positions-title"><button id="view-positions" type="button" aria-pressed="true">Posisi terbuka</button></h2><span id="positions-count" class="count"></span>
+        <h2 id="history-title"><button id="view-history" type="button" aria-pressed="false">Histori</button></h2>
+        <button id="bulk-open" type="button" popovertarget="bulk" hidden>Tutup massal</button>
+        <div id="history-bar" hidden>
+          <div id="history-periods" role="group" aria-label="Periode histori"></div>
+          <p id="history-sum" role="status"></p>
+        </div>
+      </div>
+      <div id="bulk" popover tabindex="-1" role="group" aria-labelledby="bulk-title" aria-describedby="bulk-note">
+        <h3 id="bulk-title">Pilih posisi yang ditutup</h3>
+        <div id="bulk-choices"></div>
+        <p id="bulk-note" class="note">Berlaku untuk semua simbol. Satu klik langsung terkirim.</p>
+      </div>
+      <div id="history-pane" class="scroll" tabindex="0" role="group" aria-labelledby="history-title" hidden>
+        <p id="history-note" class="note" hidden></p>
+        <p id="history-error" class="error" role="alert"></p>
+        <button id="history-retry" type="button" hidden>Coba lagi</button>
+        <table role="table">
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Simbol</th><th scope="col" role="columnheader">Arah</th><th scope="col" role="columnheader" class="n">Volume</th><th scope="col" role="columnheader" class="n" title="Waktu server">Waktu buka</th><th scope="col" role="columnheader" class="n">Harga buka</th><th scope="col" role="columnheader" class="n" title="Waktu server">Waktu tutup</th><th scope="col" role="columnheader" class="n">Harga tutup</th><th scope="col" role="columnheader">Tutup oleh</th><th scope="col" role="columnheader" class="n">Swap</th><th scope="col" role="columnheader" class="n">Biaya</th><th scope="col" role="columnheader" class="n">Profit</th><th scope="col" role="columnheader" class="n">Tiket</th></tr></thead>
+          <tbody id="history-rows" role="rowgroup"></tbody>
+        </table>
+        <p id="history-empty" class="empty" role="status" hidden></p>
+      </div>
+      <div id="positions-pane" class="scroll" tabindex="0" role="group" aria-labelledby="positions-title">
+        <table>
+          <thead><tr><th scope="col">Simbol</th><th scope="col">Arah</th><th scope="col" class="n">Volume</th><th scope="col" class="n">Profit</th><th scope="col" class="n">Harga buka</th><th scope="col" class="n">SL</th><th scope="col" class="n">TP</th><th scope="col" class="n time">Waktu server</th><th scope="col" class="n id">Tiket</th><th scope="col" class="act"><span class="sr">Tindakan</span></th></tr></thead>
+          <tbody id="positions-rows"></tbody>
+        </table>
+        <p id="positions-empty" class="empty" hidden></p>
+      </div>
+    </section>
+
+    <section id="orders" aria-labelledby="orders-title">
+      <div class="head"><h2 id="orders-title">Pending order</h2><span id="orders-count" class="count"></span></div>
+      <div class="scroll" tabindex="0" role="group" aria-labelledby="orders-title">
+        <table>
+          <thead><tr><th scope="col">Simbol</th><th scope="col">Tipe</th><th scope="col" class="n">Volume</th><th scope="col" class="n">Harga</th><th scope="col" class="n">SL</th><th scope="col" class="n">TP</th><th scope="col" class="n time">Waktu server</th><th scope="col" class="n id">Tiket</th><th scope="col" class="act"><span class="sr">Tindakan</span></th></tr></thead>
+          <tbody id="orders-rows"></tbody>
+        </table>
+        <p id="orders-empty" class="empty" hidden></p>
+      </div>
+    </section>
+
+    <section id="tester" class="over" aria-labelledby="tester-title" hidden>
+      <div class="head">
+        <h2 id="tester-title" tabindex="-1">Strategy Tester</h2>
+        <p class="note">Simulasi dengan harga lama. Tes tidak mengirim order ke akunmu dan tidak menjalankan EA di grafik live.</p>
+        <button id="tester-close" class="over-close" type="button">Kembali ke trading</button>
+      </div>
+      <div id="run-bar" hidden>
+        <p><b id="run-name"></b> <span id="run-state" role="status"></span> <span id="run-time"></span></p>
+        <progress id="run-progress" aria-label="Kemajuan tes"></progress>
+        <button id="run-stop" type="button">Hentikan tes</button>
+        <p id="run-error" class="error" role="alert"></p>
+      </div>
+      <div id="tester-tabs" class="over-tabs" role="group" aria-label="Bagian Strategy Tester">
+        <button type="button" value="setup">Setelan</button>
+        <button type="button" value="result">Hasil</button>
+        <button type="button" value="runs">Riwayat tes</button>
+      </div>
+
+      <div id="tester-setup" class="over-setup" tabindex="0" role="group" aria-label="Setelan tes">
+        <div id="ea-setup">
+          <section id="programs" aria-labelledby="programs-title">
+            <div class="head">
+              <h3 id="programs-title">Expert Advisor</h3>
+              <button id="upload" type="button">Unggah EA</button>
+              <input id="upload-file" type="file" tabindex="-1" aria-label="File EA" hidden>
+            </div>
+            <p class="note">Pilih atau jatuhkan satu file .mq5 atau .ex5, paling besar 5 MB.</p>
+            <p id="upload-state" role="status" hidden></p>
+            <div id="upload-result" tabindex="-1" hidden></div>
+            <p id="programs-state" class="note" role="status" hidden></p>
+            <ul id="programs-own"></ul>
+            <details id="programs-builtin" hidden>
+              <summary></summary>
+              <label for="programs-search" class="sr">Cari EA bawaan MT5</label>
+              <input id="programs-search" type="search" autocomplete="off" spellcheck="false" placeholder="Cari nama EA">
+              <ul></ul>
+              <p class="note" role="status" hidden></p>
+            </details>
+          </section>
+
+          <section id="settings" aria-labelledby="settings-title">
+            <h3 id="settings-title"></h3>
+            <div id="settings-grid">
+              <div class="field" id="t-symbol-field">
+                <label for="t-symbol">Simbol</label>
+                <select id="t-symbol" aria-describedby="t-symbol-error"></select>
+                <p id="t-symbol-error" class="error" role="alert"></p>
+              </div>
+              <div class="field" id="t-tf-field">
+                <label for="t-tf">Timeframe</label>
+                <select id="t-tf"></select>
+              </div>
+              <div class="field for-test" id="t-model-field">
+                <label for="t-model">Model harga</label>
+                <select id="t-model" aria-describedby="t-model-note"></select>
+                <p id="t-model-note" class="note"></p>
+              </div>
+              <div id="t-ranges" class="for-test" role="group" aria-label="Periode cepat, sampai hari ini"></div>
+              <div class="field for-test" id="t-from-field">
+                <label for="t-from">Dari</label>
+                <input id="t-from" type="date" min="1970-01-01" aria-describedby="t-from-error">
+                <p id="t-from-error" class="error" role="alert"></p>
+              </div>
+              <div class="field for-test" id="t-to-field">
+                <label for="t-to">Sampai</label>
+                <input id="t-to" type="date" min="1970-01-02" aria-describedby="t-to-error">
+                <p id="t-to-error" class="error" role="alert"></p>
+              </div>
+              <div class="field for-test" id="t-deposit-field">
+                <label for="t-deposit">Deposit <span id="t-currency"></span></label>
+                <input id="t-deposit" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="t-deposit-error">
+                <p id="t-deposit-error" class="error" role="alert"></p>
+              </div>
+              <div class="field for-test" id="t-leverage-field">
+                <label for="t-leverage">Leverage</label>
+                <input id="t-leverage" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="10" aria-describedby="t-leverage-error">
+                <p id="t-leverage-error" class="error" role="alert"></p>
+              </div>
+            </div>
+          </section>
+
+          <section id="inputs" aria-labelledby="inputs-title">
+            <div class="head">
+              <h3 id="inputs-title">Input EA</h3>
+              <span id="inputs-changed" class="note" role="status"></span>
+              <button id="inputs-reset" type="button" hidden>Kembalikan semua</button>
+            </div>
+            <p id="inputs-state" class="note" role="status" hidden></p>
+            <div id="inputs-list"></div>
+          </section>
+        </div>
+
+        <div class="start-bar">
+          <p id="start-error" class="error" role="alert"></p>
+          <p id="start-note" class="note" role="status"></p>
+          <button id="start" type="button">Jalankan tes</button>
+        </div>
+      </div>
+
+      <div id="tester-result" class="over-main" tabindex="0" role="group" aria-label="Hasil tes">
+        <div id="result-head" hidden>
+          <div>
+            <h3 id="result-name"></h3>
+            <p id="result-facts" class="note"></p>
+          </div>
+          <button id="result-repeat" type="button">Ulangi</button>
+          <button id="result-live" type="button">Jalankan live</button>
+          <button id="result-csv" type="button">Unduh deal (CSV)</button>
+        </div>
+        <p id="result-state" class="empty" role="status"></p>
+        <button id="result-retry" type="button" hidden>Coba lagi</button>
+        <div id="result-ended" role="status" hidden></div>
+        <div id="result-done" hidden>
+          <ul id="result-notes"></ul>
+          <div id="result-top">
+            <p id="result-profit"></p>
+            <dl id="result-main"></dl>
+          </div>
+          <figure id="curve" hidden>
+            <figcaption><b id="curve-title"></b> <span class="note">Naik turun equity selama posisi terbuka tidak ikut tergambar.</span></figcaption>
+            <div id="curve-chart" role="img"></div>
+          </figure>
+          <details id="result-more">
+            <summary>Angka lain</summary>
+            <dl></dl>
+          </details>
+          <details id="result-used">
+            <summary>Setelan dan input yang dipakai</summary>
+            <dl></dl>
+          </details>
+          <section id="deals" aria-labelledby="deals-title">
+            <div class="head">
+              <h3 id="deals-title">Deal</h3>
+              <p id="deals-range" class="note" role="status"></p>
+              <div id="deals-pages" role="group" aria-label="Halaman deal">
+                <button type="button" value="first">Awal</button>
+                <button type="button" value="back">Sebelumnya</button>
+                <button type="button" value="next">Berikutnya</button>
+                <button type="button" value="last">Akhir</button>
+              </div>
+            </div>
+            <div class="wide-table" tabindex="0" role="group" aria-labelledby="deals-title">
+              <table>
+                <thead><tr><th scope="col">Waktu server</th><th scope="col" class="n">Deal</th><th scope="col">Simbol</th><th scope="col">Tipe</th><th scope="col">Arah</th><th scope="col" class="n">Volume</th><th scope="col" class="n">Harga</th><th scope="col" class="n">Komisi</th><th scope="col" class="n">Swap</th><th scope="col" class="n">Profit</th><th scope="col" class="n">Saldo</th><th scope="col">Komentar</th></tr></thead>
+                <tbody id="deals-rows"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div id="tester-runs" class="over-main" tabindex="0" role="group" aria-label="Riwayat tes">
+        <p id="runs-error" class="error" role="alert"></p>
+        <p id="runs-empty" class="empty" role="status"></p>
+        <div id="compare" hidden></div>
+        <table role="table">
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader"><span class="sr">Bandingkan</span></th><th scope="col" role="columnheader">Expert Advisor</th><th scope="col" role="columnheader">Simbol</th><th scope="col" role="columnheader">TF</th><th scope="col" role="columnheader">Periode</th><th scope="col" role="columnheader" class="n">Profit</th><th scope="col" role="columnheader" class="n">Mulai</th><th scope="col" role="columnheader"><span class="sr">Tindakan</span></th></tr></thead>
+          <tbody id="runs-rows" role="rowgroup"></tbody>
+        </table>
+        <p id="runs-note" class="note">Centang dua tes yang selesai untuk membandingkan angkanya. Server menyimpan 100 tes terbaru.</p>
+      </div>
+    </section>
+
+    <section id="experts" class="over" aria-labelledby="experts-title" hidden>
+      <div class="head">
+        <h2 id="experts-title" tabindex="-1">EA live</h2>
+        <p class="note">EA berjalan di MT5 pada server, di akun demo saja. EA tetap jalan saat halaman ini ditutup.</p>
+        <button class="over-close" type="button">Kembali ke trading</button>
+      </div>
+      <div id="experts-tabs" class="over-tabs" role="group" aria-label="Bagian EA live">
+        <button type="button" value="setup">Jalankan EA</button>
+        <button type="button" value="list">Daftar EA</button>
+      </div>
+      <div id="experts-setup" class="over-setup" tabindex="0" role="group" aria-label="Jalankan EA">
+        <div class="start-bar">
+          <label id="ea-trade-label"><input id="ea-trade" type="checkbox" role="switch" autocomplete="off" aria-describedby="ea-trade-note"> Izinkan EA mengirim order</label>
+          <p id="ea-trade-note" class="note"></p>
+          <p id="ea-start-error" class="error" role="alert"></p>
+          <p id="ea-start-note" class="note" role="status"></p>
+          <button id="ea-start" type="button">Jalankan EA</button>
+        </div>
+      </div>
+      <div id="experts-main" class="over-main" tabindex="0" role="group" aria-label="Daftar EA">
+        <p id="experts-message" role="status" hidden></p>
+        <p id="experts-error" class="error" role="alert"></p>
+        <p id="experts-empty" class="empty" role="status"></p>
+        <section id="experts-active" aria-labelledby="experts-active-title" hidden>
+          <h3 id="experts-active-title">Sedang aktif</h3>
+          <p class="note">Menghentikan EA tidak menutup posisi dan pending order. Tutup sendiri bila perlu. <button class="to-positions" type="button">Lihat posisi terbuka</button></p>
+          <div class="eas"></div>
+        </section>
+        <section id="experts-ended" aria-labelledby="experts-ended-title" hidden>
+          <h3 id="experts-ended-title">Sudah berhenti</h3>
+          <div class="eas"></div>
+        </section>
+      </div>
+    </section>
+
+    <footer>
+      TradingView Lightweight Charts™ Copyright (с) 2025 TradingView, Inc.
+      <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">https://www.tradingview.com/</a>
+      <a href="/assets/lightweight-charts.LICENSE.txt" target="_blank">Lisensi grafik</a>
+    </footer>
+
+    <!-- Phones: one screen at a time, as in MT5 mobile. -->
+    <nav id="tabs" aria-label="Layar">
+      <button type="button" value="watch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V4M3.5 7.5 7 4l3.5 3.5M17 4v16m-3.5-3.5L17 20l3.5-3.5"/></svg><span>Watchlist</span></button>
+      <button type="button" value="chart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v4m0 10v4m10-18v3m0 9v6M5 7h4v10H5zm10-1h4v9h-4z"/></svg><span>Chart</span></button>
+      <button type="button" value="trade"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15m-3.5-3.5L19 8l-3.5 3.5M20 16H5m3.5-3.5L5 16l3.5 3.5"/></svg><span>Trade</span><span id="tab-count" class="count"></span></button>
+      <button type="button" value="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12A8.5 8.5 0 1 0 6 6L3.5 8.5M3.5 4v4.5H8M12 7.5V12l3 2"/></svg><span>Histori</span></button>
+    </nav>
+  </div>
+
+  <dialog id="trade" aria-labelledby="trade-title">
+    <h2 id="trade-title"></h2>
+    <dl id="trade-rows"></dl>
+    <div id="trade-fields">
+        <div class="field" id="new-price-field">
+          <label for="new-price">Harga order baru</label>
+          <input id="new-price" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="new-price-error">
+          <p id="new-price-error" class="error" role="alert"></p>
+        </div>
+        <div class="field" id="new-sl-field">
+          <label for="new-sl">SL baru</label>
+          <input id="new-sl" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="new-sl-error">
+          <p id="new-sl-error" class="error" role="alert"></p>
+        </div>
+        <div class="field" id="new-tp-field">
+          <label for="new-tp">TP baru</label>
+          <input id="new-tp" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="20" aria-describedby="new-tp-error">
+          <p id="new-tp-error" class="error" role="alert"></p>
+        </div>
+    </div>
+    <p id="trade-note" class="note" role="status"></p>
+    <p id="trade-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button id="trade-back" type="button"></button>
+      <button id="trade-go" type="button"></button>
+    </div>
+  </dialog>
+
+  <dialog id="agree" aria-labelledby="agree-title" aria-describedby="agree-text">
+    <h2 id="agree-title">Aktifkan trading sekali klik?</h2>
+    <div id="agree-text">
+      <p>Setelah aktif, satu klik langsung terkirim ke broker tanpa konfirmasi lagi:</p>
+      <ul>
+        <li>Buy dan Sell mengirim order dengan volume, harga, SL, dan TP yang tertulis di form saat itu. Tombol di atas grafik selalu mengirim order market.</li>
+        <li>Tutup menutup seluruh posisi di harga pasar.</li>
+        <li>Tutup massal menutup semua posisi, yang untung saja, atau yang rugi saja, di semua simbol.</li>
+      </ul>
+      <p>Menggeser garis SL atau TP di grafik juga langsung mengirim perubahan.</p>
+      <p>Tombol setuju hanya mengaktifkan fitur ini. Untuk mengirim, klik tombol pilihanmu sekali lagi. Browser ini mengingat persetujuanmu.</p>
+    </div>
+    <div class="actions">
+      <button id="agree-back" type="button">Kembali</button>
+      <button id="agree-go" type="button">Setuju dan aktifkan</button>
+    </div>
+  </dialog>
+
+  <dialog id="tester-ask" aria-labelledby="tester-ask-title" aria-describedby="tester-ask-text">
+    <h2 id="tester-ask-title"></h2>
+    <p id="tester-ask-text"></p>
+    <dl id="tester-ask-rows"></dl>
+    <div class="actions">
+      <button id="tester-ask-back" type="button">Kembali</button>
+      <button id="tester-ask-go" type="button"></button>
+    </div>
+  </dialog>
+
+  <dialog id="ind-picker" aria-labelledby="ind-picker-title">
+    <div class="head">
+      <h2 id="ind-picker-title">Tambah indikator</h2>
+      <button id="ind-close" type="button">Tutup</button>
+    </div>
+    <label for="ind-search">Cari nama indikator</label>
+    <input id="ind-search" type="search" autocomplete="off" spellcheck="false">
+    <p id="ind-note" class="note" role="status"></p>
+    <div id="ind-list"></div>
+  </dialog>
+
+  <dialog id="ind-settings" aria-labelledby="ind-title">
+    <h2 id="ind-title"></h2>
+    <div id="ind-params"></div>
+    <div id="ind-plot-head" class="note"><span>Garis</span><span>Warna</span><span>Tebal</span></div>
+    <div id="ind-plots"></div>
+    <div class="actions">
+      <button id="ind-reset" type="button">Kembalikan bawaan</button>
+      <button id="ind-done" type="button">Selesai</button>
+    </div>
+  </dialog>
+
+  <dialog id="hub-ask" aria-labelledby="hub-ask-title" aria-describedby="hub-ask-text">
+    <h2 id="hub-ask-title"></h2>
+    <p id="hub-ask-text"></p>
+    <div class="actions">
+      <button id="hub-ask-back" type="button">Batal</button>
+      <button id="hub-ask-go" type="button"></button>
+    </div>
+  </dialog>
+
+  <dialog id="picker" aria-labelledby="picker-title">
+    <div class="head">
+      <h2 id="picker-title">Tambah simbol</h2>
+      <button id="picker-close" type="button">Tutup</button>
+    </div>
+    <label for="search">Cari nama atau deskripsi</label>
+    <input id="search" type="search" autocomplete="off" spellcheck="false">
+    <p id="picker-error" class="error" role="alert"></p>
+    <p id="picker-note" class="note" role="status"></p>
+    <ul id="picker-list"></ul>
+  </dialog>
+</body>
+</html>

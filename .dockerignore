@@ -1,0 +1,7 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!docker/entrypoint.sh
+!docker/mt5-account
+!mql5/*.mq5

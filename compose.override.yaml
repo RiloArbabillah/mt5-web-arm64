@@ -1,0 +1,5 @@
+# Local use only: a deployment with `-f compose.yaml` does not load this file.
+services:
+  mt5:
+    ports:
+      - 127.0.0.1:18080:8080

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stands in for mt5-account in the tests of the hub: no terminal, only the files it shares
+# with the hub. Login 666 is refused by the "broker".
+dir=$MT5D_DATA_DIR/accounts/$1
+start=$MT5D_SHM_DIR/mt5-account-$1.ini
+state() { echo "$1" > "$dir/state.tmp" && mv "$dir/state.tmp" "$dir/state"; }
+
+state starting
+# What the tests check: the mode and the lines of the start file, without the password.
+ls -l "$start" | cut -c1-10 > "$dir/start-mode"
+sed 's/^Password=..*/Password=***/' "$start" > "$dir/start-seen"
+login=$(sed -n 's/^Login=//p' "$start")
+rm -f "$start"
+printf '%s' "$MT5D_CHILD_TOKEN" > "$dir/child-token"
+
+if [ "$login" = 666 ]; then
+  state "failed invalid-account"
+  exit 1
+fi
+state connected
+trap 'exit 0' TERM
+while :; do sleep 0.05; done

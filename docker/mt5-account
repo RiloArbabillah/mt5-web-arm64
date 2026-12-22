@@ -1,0 +1,463 @@
+#!/bin/bash
+# Runs one MT5 account: a copy of the template, its own Xvfb, terminal and child mt5d.
+# Usage: mt5-account ID SLOT. Started and stopped by `mt5d hub`, which writes the account
+# to /dev/shm/mt5-account-ID.ini first. The state of the account goes to
+# /data/accounts/ID/state.
+set -uo pipefail
+
+ID=${1:-} SLOT=${2:-}
+if ! [[ $ID =~ ^[0-9a-f]{12}$ && $SLOT =~ ^[1-9][0-9]?$ ]]; then
+  echo "usage: mt5-account ID SLOT (ID: 12 hex digits, SLOT: 1 to 99)" >&2
+  exit 2
+fi
+
+TEMPLATE=/data/template
+DIR=/data/accounts/$ID
+export WINEPREFIX=$DIR/wine DISPLAY=:$SLOT
+MT5_DIR="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
+ACCOUNT_INI=/dev/shm/mt5-account-$ID.ini # from the hub
+START_INI=/dev/shm/mt5-start-$ID.ini     # for the terminal, also holds the password
+BRIDGE_PORT=$((47391 + SLOT))
+MCP_PORT=$((22346 + SLOT))
+HTTP_PORT=$((8080 + SLOT))
+PRESET=mt5bridge.set # in MQL5\Presets, the port of the bridge
+LOGIN_TIMEOUT=120    # seconds without an answer of the broker: no-connection
+SILENCE=45           # seconds without any try to connect: the server is unknown
+
+login='' password='' server='' broker='' result='' mcp_key='' mcp_session='' launch_time=''
+xvfb='' daemon='' terminal='' forwarder=''
+
+log() { echo "[account $ID] $*"; }
+
+# Hide account details in the text read from stdin.
+mask() {
+  local text lower
+  text=$(cat)
+  if [ -n "$login" ]; then
+    lower=${broker,,}
+    text=${text//"$login"/<login>}
+    text=${text//"$server"/<server>}
+    text=${text//"$broker"/<broker>}
+    text=${text//"$lower"/<broker>}
+  fi
+  sed -E 's/(started for ).*/\1<company>/; s/(synchronized with ).*(: [0-9]+ positions)/\1<broker>\2/;
+    s/(authori[sz]ed on |authorization on )[^ ]+/\1<server>/; s/(through ).*/\1<access point>/;
+    s/(performed from )[^ ]+/\1<address>/; s/(: balance ).*/\1<hidden>/' <<< "$text"
+}
+
+state() {
+  printf '%s\n' "$*" > "$DIR/state.new" && mv "$DIR/state.new" "$DIR/state"
+  log "state: $*"
+}
+
+# Kill the processes of this account, the child mt5d first. Closes the terminal normally,
+# so that it saves its settings. Only this prefix: wine taskkill and wineserver act on the
+# wineserver of WINEPREFIX.
+stop_all() {
+  local pid
+  if [ -n "$daemon" ]; then
+    # It stops a running backtest first, at most 15 seconds.
+    kill "$daemon" 2> /dev/null
+    for _ in {1..16}; do kill -0 "$daemon" 2> /dev/null || break; sleep 1; done
+    if kill -0 "$daemon" 2> /dev/null; then
+      kill -9 "$daemon" "$(cat "$DIR/mt5d.pid" 2> /dev/null)" 2> /dev/null
+    fi
+    wait "$daemon" 2> /dev/null
+    rm -f "$DIR/mt5d.pid"
+    daemon=''
+  fi
+  stop_terminal
+  for pid in $forwarder $xvfb; do kill "$pid" 2> /dev/null; done
+  for pid in $forwarder $xvfb; do wait "$pid" 2> /dev/null; done
+  forwarder='' xvfb=''
+}
+
+# Close the terminal, at most 10 seconds, then end everything of the prefix.
+stop_terminal() {
+  if [ -n "$terminal" ] && kill -0 "$terminal" 2> /dev/null; then
+    wine taskkill /IM terminal64.exe > /dev/null 2>&1
+    for _ in {1..10}; do kill -0 "$terminal" 2> /dev/null || break; sleep 1; done
+  fi
+  wineserver -k 2> /dev/null
+  if [ -n "$terminal" ]; then wait "$terminal" 2> /dev/null; fi
+  terminal=''
+}
+
+finish() {
+  stop_all
+  rm -f "$START_INI" "$ACCOUNT_INI"
+  exit "$1"
+}
+
+fail() {
+  log "$2"
+  state "failed $1"
+  finish 1
+}
+
+on_term() {
+  log "stopping"
+  trap '' TERM INT
+  finish 0
+}
+trap on_term TERM INT
+
+# Sleep that a signal can interrupt.
+pause() {
+  sleep "$1" &
+  wait $! 2> /dev/null
+}
+
+read_account() {
+  local line
+  [ -f "$ACCOUNT_INI" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case $line in
+      Login=*) login=${line#Login=} ;;
+      Password=*) password=${line#Password=} ;;
+      Server=*) server=${line#Server=} ;;
+    esac
+  done < "$ACCOUNT_INI"
+  broker=${server%%-*}
+  [[ $login =~ ^[0-9]+$ && -n $password && -n $server ]]
+}
+
+is_address() { [[ $server =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]]; }
+
+# The Windows folders that only a Wine prefix update writes, in place.
+SHARED=(drive_c/windows/system32 drive_c/windows/syswow64 drive_c/windows/winsxs)
+
+# Copy $1 with no file shared with another, then put the copy in its place.
+make_private() {
+  rm -rf "$1.new" "$1.old"
+  cp -a --no-preserve=links "$1" "$1.new" && mv "$1" "$1.old" && mv "$1.new" "$1" && rm -rf "$1.old"
+}
+
+# Share the identical files of SHARED with the template through hard links, to save disk.
+# Only when the account, the template and the installed Wine agree on the prefix version:
+# otherwise Wine updates the prefix on start, writing into the files of the template and
+# of every account. Then the account gets its own files again first.
+share_windows() {
+  local wine dir stamp
+  wine=$(stat -c %Y /usr/share/wine/wine.inf) || return 1
+  stamp=$(tr -d "\r\n" < "$WINEPREFIX/.update-timestamp" 2> /dev/null)
+  if [ "$stamp" = "$wine" ] && [ "$(tr -d "\r\n" < "$TEMPLATE/wine/.update-timestamp" 2> /dev/null)" = "$wine" ]; then
+    exec {lock}> "$TEMPLATE/share.lock"
+    flock "$lock"
+    for dir in "${SHARED[@]}"; do
+      hardlink -q -f -t "$TEMPLATE/wine/$dir" "$WINEPREFIX/$dir" || log "could not share $dir"
+    done
+    exec {lock}>&-
+    return 0
+  fi
+  for dir in "${SHARED[@]}"; do
+    if [ -n "$(find "$WINEPREFIX/$dir" -type f -links +1 -print -quit)" ]; then
+      log "the prefix needs an update of Wine, unsharing $dir"
+      make_private "$WINEPREFIX/$dir" || return 1
+    fi
+  done
+}
+
+# The copy of the template, made once. Programs of the image reach older copies too.
+prepare_prefix() {
+  local file
+  if [ ! -d "$WINEPREFIX" ]; then
+    log "copying the template"
+    rm -rf "$DIR/wine.new"
+    cp -a "$TEMPLATE/wine" "$DIR/wine.new" || return 1
+    cp -p "$TEMPLATE/mcp-api-key" "$DIR/mcp-api-key" || return 1
+    mv "$DIR/wine.new" "$WINEPREFIX"
+  fi
+  share_windows || return 1
+  for file in Experts/Mt5Bridge Indicators/Mt5Bars Experts/User/Mt5Slot; do
+    if ! cmp -s "$TEMPLATE/wine/drive_c/Program Files/MetaTrader 5/MQL5/$file.ex5" "$MT5_DIR/MQL5/$file.ex5"; then
+      cp "$TEMPLATE/wine/drive_c/Program Files/MetaTrader 5/MQL5/$file".{mq5,ex5} "$(dirname "$MT5_DIR/MQL5/$file")/" || return 1
+    fi
+  done
+  # Only [StartUp] starts an EA, also after a crash.
+  find "$MT5_DIR" -path '*/Profiles/*' -name '*.chr' -print0 | while IFS= read -r -d '' file; do
+    if iconv -f UTF-16 -t UTF-8 "$file" | grep '<expert>' > /dev/null; then rm "$file"; fi
+  done
+  # The port of the MCP server, a plain value in [MCP.MetaTrader].
+  local ini="$MT5_DIR/Config/assistant.ini"
+  iconv -f UTF-16 -t UTF-8 "$ini" | tr -d '\r' \
+    | awk -v port="$MCP_PORT" '/^\[/ { mt = /^\[MCP\.MetaTrader\]/ }
+        mt && /^Endpoint=/ { $0 = "Endpoint=http://127.0.0.1:" port "/mcp" } { print }' \
+    | sed 's/$/\r/' | iconv -f UTF-8 -t UTF-16 > "$ini.new" && mv "$ini.new" "$ini" || return 1
+  # The port of the bridge, read by [StartUp] ExpertParameters.
+  mkdir -p "$MT5_DIR/MQL5/Presets"
+  printf '\xff\xfe' > "$MT5_DIR/MQL5/Presets/$PRESET"
+  printf 'PORT=%s\r\n' "$BRIDGE_PORT" | iconv -f UTF-8 -t UTF-16LE >> "$MT5_DIR/MQL5/Presets/$PRESET"
+}
+
+# Algo trading only with MT5_TRADING=1 and no installed service, which would start too.
+algo_trading() {
+  if [ "${MT5_TRADING:-}" = 1 ] && [ -z "$(find "$MT5_DIR/MQL5/Services" -name '*.ex5' 2> /dev/null)" ]; then
+    echo 1
+  else
+    echo 0
+  fi
+}
+
+write_start_ini() {
+  local trading
+  trading=$(algo_trading)
+  (
+    umask 077
+    printf '%s\n' '[Common]' "Login=$login" "Password=$password" "Server=$server" \
+      '[Experts]' "AllowLiveTrading=$trading" 'AllowDllImport=0' "Enabled=$trading" \
+      '[StartUp]' 'Expert=Mt5Bridge' "ExpertParameters=$PRESET" "Symbol=${MT5_SYMBOL:-EURUSD}" 'Period=M1' \
+      > "$START_INI"
+  )
+}
+
+start_xvfb() {
+  rm -f "/tmp/.X$SLOT-lock" "/tmp/.X11-unix/X$SLOT"
+  # No GLX: the terminal draws without OpenGL, and GLX loads Mesa and LLVM into Xvfb and
+  # into the Wine desktop (explorer.exe), about 40 MB per account.
+  Xvfb ":$SLOT" -screen 0 1280x1024x24 -nolisten tcp -extension GLX > /dev/null 2>&1 &
+  xvfb=$!
+  for _ in {1..20}; do
+    [ -S "/tmp/.X11-unix/X$SLOT" ] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+# The child mt5d, again after each exit.
+run_daemon() {
+  local pid
+  trap 'kill "$pid" 2> /dev/null; wait "$pid" 2> /dev/null; exit 0' TERM
+  while true; do
+    MT5D_TOKEN=$MT5D_CHILD_TOKEN MT5D_HTTP_ADDR=127.0.0.1:$HTTP_PORT \
+      MT5D_BRIDGE_ADDR=127.0.0.1:$BRIDGE_PORT MT5D_MCP_ADDR=127.0.0.1:$MCP_PORT \
+      MT5D_DATA_DIR=$DIR mt5d > >(sed -u "s/^/[account $ID] /") 2>&1 &
+    pid=$!
+    echo "$pid" > "$DIR/mt5d.pid"
+    wait "$pid"
+    log "mt5d exited, starting it again"
+    sleep 3
+  done
+}
+
+newest_log() { find "$MT5_DIR/logs" -name '[0-9]*.log' 2> /dev/null | sort | tail -n 1; }
+
+# Print the lines appended to the terminal log, masked.
+forward_log() {
+  local current=$1 offset=$2 newest size
+  while sleep 1; do
+    newest=$(newest_log)
+    [ -n "$newest" ] || continue
+    if [ "$newest" != "$current" ]; then
+      current=$newest
+      offset=2 # skip the BOM
+    fi
+    size=$(stat -c %s "$current")
+    if [ "$size" -gt "$offset" ]; then
+      tail -c "+$((offset + 1))" "$current" | head -c "$((size - offset))" \
+        | iconv -f UTF-16LE -t UTF-8 | tr -d '\r' | mask | sed "s/^/[account $ID] /" || true
+      offset=$size
+    fi
+  done
+}
+
+# Start the terminal; $@: its options.
+launch() {
+  launch_time=$(date -d '-2 sec' +%Y-%m-%dT%H:%M:%S)
+  mcp_session=''
+  wine "$MT5_DIR/terminal64.exe" /portable "$@" > /dev/null 2>&1 &
+  terminal=$!
+}
+
+# POST $1 to the MCP server of the terminal; prints the headers and the body. The key goes
+# through stdin, not the process list.
+mcp_post() {
+  local headers=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+  if [ -n "$mcp_session" ]; then headers+=(-H "Mcp-Session-Id: $mcp_session"); fi
+  curl -s -i -m 10 -K - "${headers[@]}" -d "$1" "http://127.0.0.1:$MCP_PORT/mcp" \
+    <<< "header = \"Authorization: Bearer $mcp_key\""
+}
+
+# The Network lines of the terminal journal since the launch. The log file gets them only
+# when the terminal exits, the journal of the MCP server at once.
+network_journal() {
+  local answer to
+  if [ -z "$mcp_session" ]; then
+    answer=$(mcp_post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mt5-account","version":"0"}}}')
+    mcp_session=$(awk -F': ' 'tolower($1) == "mcp-session-id" { print $2 }' <<< "$answer" | tr -d '\r')
+    [ -n "$mcp_session" ] || return 1
+    mcp_post '{"jsonrpc":"2.0","method":"notifications/initialized"}' > /dev/null
+  fi
+  to=$(date -d '+1 day' +%Y-%m-%dT%H:%M:%S)
+  answer=$(mcp_post "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_terminal_journal\",\"arguments\":{\"datetime_from\":\"$launch_time\",\"datetime_to\":\"$to\",\"filter\":\"Network\"}}}")
+  if grep -q '^HTTP/[0-9.]* 404' <<< "$answer"; then
+    mcp_session='' # the terminal started again
+    return 1
+  fi
+  printf '%s\n' "$answer"
+}
+
+# Wait for the broker. Sets result to authorized, invalid-account, server-not-found,
+# no-connection or "error: <reason>". Not in a subshell, so that SIGTERM acts at once.
+wait_login() {
+  local start=$SECONDS text tried=0 reason
+  while kill -0 "$terminal" 2> /dev/null; do
+    text=$(network_journal)
+    if grep -q "authorized on " <<< "$text"; then result=authorized; return; fi
+    if grep -Eq 'failed \(Invalid (account|password)\)' <<< "$text"; then result='invalid-account'; return; fi
+    reason=$(grep -Eo 'authorization on [^ ]+ failed \([^)]*\)' <<< "$text" | grep -v 'No connection' | tail -n 1)
+    if [ -n "$reason" ]; then result="error: ${reason##*failed }"; return; fi
+    if grep -qF "'$login':" <<< "$text"; then tried=1; fi
+    if [ "$tried" = 0 ] && ! is_address && [ $((SECONDS - start)) -ge "$SILENCE" ]; then
+      result='server-not-found'
+      return
+    fi
+    if [ $((SECONDS - start)) -ge "$LOGIN_TIMEOUT" ]; then result='no-connection'; return; fi
+    pause 3
+  done
+  result="error: the terminal exited"
+}
+
+bridge_up() {
+  grep -q '"bridge":true' < <(curl -fsS -m 3 -H "Authorization: Bearer $MT5D_CHILD_TOKEN" \
+    "http://127.0.0.1:$HTTP_PORT/api/status" 2> /dev/null)
+}
+
+# The terminal's own broker search: File > Open an Account, the company name, "Find your
+# company". It adds the servers of every company found to servers.dat. Runs from the
+# latest servers.dat of the template and gives the result back to it, under a lock, so
+# that searches of several accounts do not lose each other's brokers.
+search_broker() {
+  local list="$MT5_DIR/Config/servers.dat" before found=1
+  log "searching the broker"
+  exec {lock}> "$TEMPLATE/servers.lock"
+  flock "$lock"
+  cp "$TEMPLATE/wine/drive_c/Program Files/MetaTrader 5/Config/servers.dat" "$list"
+  before=$(stat -c %Y.%s "$list")
+  launch
+  for _ in {1..30}; do
+    pause 2
+    xdotool search --onlyvisible --name 'MetaTrader 5|Netting|Hedging' > /dev/null 2>&1 && break
+  done
+  pause 5
+  # Screen positions, with the window filling the screen as in a new installation.
+  xdotool key Escape sleep 1 \
+    mousemove 20 41 click 1 sleep 1 \
+    mousemove 75 344 click 1 sleep 6 \
+    mousemove 570 360 click 1 sleep 1 > /dev/null 2>&1
+  xdotool type --delay 80 "$broker" > /dev/null 2>&1
+  xdotool sleep 1 mousemove 907 360 click 1 > /dev/null 2>&1
+  for _ in {1..15}; do
+    pause 2
+    if [ "$(stat -c %Y.%s "$list")" != "$before" ]; then found=0; break; fi
+  done
+  pause 2 # the file may still be written
+  xdotool key Escape > /dev/null 2>&1
+  stop_terminal
+  if [ "$found" = 0 ]; then
+    cp "$list" "$TEMPLATE/servers.dat.new" \
+      && mv "$TEMPLATE/servers.dat.new" "$TEMPLATE/wine/drive_c/Program Files/MetaTrader 5/Config/servers.dat"
+    log "the search found companies"
+  else
+    log "the search found nothing"
+  fi
+  flock -u "$lock"
+  exec {lock}>&-
+  return "$found"
+}
+
+# Log in, with one broker search if the server is unknown. Returns when connected.
+login_terminal() {
+  local searched=0
+  while true; do
+    state starting
+    launch "/config:Z:\\dev\\shm\\mt5-start-$ID.ini"
+    wait_login
+    case $result in
+      authorized) break ;;
+      server-not-found)
+        stop_terminal
+        if [ "$searched" = 1 ]; then fail server-not-found "the server is unknown"; fi
+        searched=1
+        search_broker || fail server-not-found "the server is unknown"
+        ;;
+      invalid-account) fail invalid-account "the broker refused the login" ;;
+      no-connection) fail no-connection "no answer from the broker in $LOGIN_TIMEOUT s" ;;
+      *) fail error "$result" ;;
+    esac
+  done
+  for _ in {1..60}; do
+    if bridge_up; then
+      state connected
+      return 0
+    fi
+    pause 2
+  done
+  fail error "the bridge did not connect"
+}
+
+# The socket inodes of this account's terminal.
+terminal_sockets() {
+  local proc
+  for proc in /proc/[0-9]*; do
+    grep -q 'terminal64\.exe' < <(tr '\0' ' ' < "$proc/cmdline" 2> /dev/null) || continue
+    grep -qx "WINEPREFIX=$WINEPREFIX" < <(tr '\0' '\n' < "$proc/environ" 2> /dev/null) || continue
+    find "$proc/fd" -lname 'socket:*' -printf '%l\n' 2> /dev/null
+  done | sed -E 's/socket:\[([0-9]+)\]/\1/' | sort -u
+}
+
+# An open connection of this terminal to the outside: the broker.
+broker_connected() {
+  local sockets tables=(/proc/net/tcp)
+  sockets=$(terminal_sockets)
+  [ -n "$sockets" ] || return 1
+  [ -f /proc/net/tcp6 ] && tables+=(/proc/net/tcp6)
+  awk 'NR == FNR { own[$1] = 1; next }
+       FNR > 1 && $4 == "01" && $3 !~ /0100007F:|^0+1000000:/ && ($10 in own) { found = 1 }
+       END { exit !found }' <(echo "$sockets") "${tables[@]}"
+}
+
+# Restart the terminal when the EA stays away from mt5d, as its thread can hang for good
+# under heavy load, or when the terminal no longer reaches the broker, as seen after the
+# host slept. Returns when the terminal is gone.
+watch() {
+  local bridge=0 broker=0 hex
+  hex=$(printf ':%04X 01 ' "$BRIDGE_PORT")
+  while kill -0 "$terminal" 2> /dev/null; do
+    pause 5
+    if grep -q " 0100007F$hex" /proc/net/tcp; then bridge=0; else bridge=$((bridge + 5)); fi
+    if broker_connected; then broker=0; else broker=$((broker + 5)); fi
+    if [ "$bridge" -ge 120 ] || [ "$broker" -ge 300 ]; then
+      log "no connection to the EA for $bridge s or to the broker for $broker s, restarting the terminal"
+      stop_terminal
+      return
+    fi
+  done
+  log "the terminal exited, starting it again"
+  stop_terminal
+}
+
+if [ -z "${MT5D_CHILD_TOKEN:-}" ] || [ "${#MT5D_CHILD_TOKEN}" -lt 32 ]; then
+  echo "[account $ID] MT5D_CHILD_TOKEN must be set to at least 32 characters" >&2
+  rm -f "$ACCOUNT_INI"
+  exit 2
+fi
+mkdir -p "$DIR"
+state starting
+read_account || fail error "no valid account in $ACCOUNT_INI"
+[ -f "$TEMPLATE/wine/.mt5-installed" ] || fail error "the template is missing"
+prepare_prefix || fail error "could not prepare the prefix"
+mcp_key=$(cat "$DIR/mcp-api-key") || fail error "no MCP key"
+write_start_ini
+start_xvfb || fail error "Xvfb did not start on :$SLOT"
+run_daemon &
+daemon=$!
+old_log=$(newest_log)
+forward_log "$old_log" "$([ -z "$old_log" ] || stat -c %s "$old_log")" &
+forwarder=$!
+
+while true; do
+  login_terminal
+  watch
+done

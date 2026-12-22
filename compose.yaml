@@ -1,0 +1,33 @@
+services:
+  mt5:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    platform: linux/arm64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 50s
+    cpus: 3
+    mem_limit: 6g
+    environment:
+      MT5_SYMBOL: EURUSD
+      MT5_TRADING: ${MT5_TRADING:-0}
+      MT5D_HTTP_ADDR: 0.0.0.0:8080
+      MT5D_TOKEN: ${MT5D_TOKEN:?set MT5D_TOKEN}
+      MT5D_SYMBOLS: ${MT5D_SYMBOLS:-}
+      MT5D_MAX_ACCOUNTS_PER_USER: ${MT5D_MAX_ACCOUNTS_PER_USER:-1}
+      MT5D_MAX_ACCOUNTS: ${MT5D_MAX_ACCOUNTS:-3}
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  data:
