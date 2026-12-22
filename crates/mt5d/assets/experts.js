@@ -282,7 +282,7 @@ export function createExperts({ api, state, views, setup, moved, showPositions }
     draw: drawStart,
     fill() {},
     clear() {
-      setTrade(false);
+      setTrade(trade); // Stays for another EA, only its note starts over.
       setText($('ea-start-error'), '');
     },
     showForm: () => { if (narrow.matches) showTab('setup'); },
